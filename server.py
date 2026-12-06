@@ -54,7 +54,7 @@ BLOCK_GRACE_S = 15
 DEFAULT_BLOCK_S = 600
 MAX_REFERENCE_BYTES = 12 * 1024 * 1024
 MAX_FRAME_BYTES = 3 * 1024 * 1024
-HOLD_S = 0.5  # repeat the last swapped frame this long when the face is lost, then pixelate
+HOLD_S = 1.0  # repeat the last swapped frame this long when the face is lost, then pixelate
 IDLE_STOP_S = int(os.environ.get("FACE_IDLE_STOP_S", "120"))
 
 FLAG_SWAPPED, FLAG_HELD, FLAG_PIXELATED, FLAG_SKIPPED = 1, 2, 4, 8

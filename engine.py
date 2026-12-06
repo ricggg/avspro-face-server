@@ -49,6 +49,10 @@ FFHQ_512 = np.array(
 )
 
 
+# Gamma 0.5: lifts shadows strongly, keeps highlights. For finding faces in dark / backlit frames (Detector.detect_any).
+_BRIGHTEN_LUT = np.array([((i / 255.0) ** 0.5) * 255.0 for i in range(256)], dtype=np.uint8)
+
+
 def _download(url: str, dest: str, tries: int = 5):
     """Download to dest. A connection that ends early is not a finished file: the size is checked against
     Content-Length and the download retried, so a cut-off model never ends up on disk (it would crash every start)."""
@@ -280,9 +284,15 @@ class Detector:
         faces = self.detect(img, size, threshold, max_faces)
         if faces:
             return faces
+        # A dark or backlit face (a window behind the user) is missed: look again on a brightened copy. Only the search
+        # uses it; the swap still runs on the real frame (same coordinates).
+        bright = cv2.LUT(img, _BRIGHTEN_LUT)
+        faces = self.detect(bright, size, threshold, max_faces)
+        if faces:
+            return faces
         h, w = img.shape[:2]
         py, px = h // 2, w // 2
-        padded = cv2.copyMakeBorder(img, py, py, px, px, cv2.BORDER_CONSTANT, value=(0, 0, 0))
+        padded = cv2.copyMakeBorder(bright, py, py, px, px, cv2.BORDER_CONSTANT, value=(0, 0, 0))
         faces = self.detect(padded, size, threshold, max_faces)
         off = np.array([px, py], dtype=np.float32)
         for f in faces:
