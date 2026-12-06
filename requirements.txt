@@ -1,0 +1,5 @@
+onnxruntime-gpu>=1.22,<1.24
+onnx>=1.16
+opencv-python-headless>=4.10
+fastapi>=0.110
+uvicorn[standard]>=0.29
