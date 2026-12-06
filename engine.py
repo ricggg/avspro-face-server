@@ -274,6 +274,22 @@ class Detector:
         faces.sort(key=lambda f: f.area, reverse=True)
         return faces[:max_faces]
 
+    def detect_any(self, img: np.ndarray, size: int = 320, threshold: float = 0.5, max_faces: int = 4) -> list[Face]:
+        """detect(), and when it finds nothing, once more on the picture padded to twice its size: SCRFD misses a face
+        that fills most of the picture (a close-up portrait or a face right at the webcam scores ~0.2 instead of ~0.9)."""
+        faces = self.detect(img, size, threshold, max_faces)
+        if faces:
+            return faces
+        h, w = img.shape[:2]
+        py, px = h // 2, w // 2
+        padded = cv2.copyMakeBorder(img, py, py, px, px, cv2.BORDER_CONSTANT, value=(0, 0, 0))
+        faces = self.detect(padded, size, threshold, max_faces)
+        off = np.array([px, py], dtype=np.float32)
+        for f in faces:
+            f.bbox = f.bbox - np.concatenate([off, off])
+            f.kps = f.kps - off
+        return faces
+
     @staticmethod
     def _nms(boxes: np.ndarray, scores: np.ndarray, thresh: float) -> list[int]:
         x1, y1, x2, y2 = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
@@ -408,7 +424,7 @@ class Engine:
         s = 1024 / max(h, w)
         if s < 1:
             img = cv2.resize(img, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
-        faces = self.detector.detect(img, size=640, threshold=0.5, max_faces=1)
+        faces = self.detector.detect_any(img, size=640, threshold=0.5, max_faces=1)
         if not faces:
             return None
         return self.swapper.latent(self.recognizer.embed(img, faces[0]))
@@ -421,7 +437,7 @@ class Engine:
         return out
 
     def detect(self, frame: np.ndarray) -> list[Face]:
-        return self._timed(self.detector.detect, frame, self.det_size, 0.5, 4)
+        return self._timed(self.detector.detect_any, frame, self.det_size, 0.5, 4)
 
     def swap_faces(self, frame: np.ndarray, faces: list[Face], latent: np.ndarray, ultra: bool) -> np.ndarray:
         """Swap every face in `faces` into `frame` (in place) and return it."""

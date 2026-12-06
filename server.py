@@ -78,13 +78,24 @@ _next_id = 0
 
 # ---------------------------------------------------------------- capacity
 
+MIN_FPS = int(os.environ.get("FACE_MIN_FPS", "10"))  # below this a stream is not worth serving on this GPU
+CPU_TEST = os.environ.get("FACE_ALLOW_CPU") == "1"  # local test run without a GPU: admit one (very slow) stream
+
+
+def stream_fps(mode: str) -> int:
+    """Frame rate a new stream of `mode` gets: the configured rate, lowered when this GPU is too slow to serve it there
+    (a slower GPU, or a first warm-up that measured high) instead of refusing every stream."""
+    fit = int(GPU_BUDGET * 1000.0 / max(1.0, est_ms[mode]))
+    return max(MIN_FPS, min(FPS[mode], fit))
+
+
 def stream_load(mode: str) -> float:
-    return est_ms[mode] * FPS[mode] / 1000.0
+    return est_ms[mode] * stream_fps(mode) / 1000.0
 
 
 def used_load() -> float:
     jobs = JOB_LOAD if (lipsync is not None and lipsync.running()) else 0.0
-    return sum(stream_load(s["mode"]) for s in streams.values()) + jobs
+    return sum(est_ms[s["mode"]] * s.get("target_fps", FPS[s["mode"]]) / 1000.0 for s in streams.values()) + jobs
 
 
 def free_slots(mode: str) -> int:
@@ -93,6 +104,8 @@ def free_slots(mode: str) -> int:
     room = MAX_STREAMS - len(streams)
     if room <= 0:
         return 0
+    if not streams:
+        return 1 if CPU_TEST or stream_fps(mode) * est_ms[mode] <= 1000.0 else 0  # an idle pod takes one stream it can serve
     n = int((GPU_BUDGET - used_load()) // stream_load(mode))
     return max(0, min(room, n))
 
@@ -154,7 +167,11 @@ async def _load():
     est_ms["lite"] = engine.warm_ms["lite_ms"] + 2.0
     est_ms["ultra"] = engine.warm_ms["ultra_ms"] + 3.0
     asyncio.create_task(_idle_watch())
-    print(f"[server] ready: est_ms={est_ms} free_lite={free_slots('lite')} free_ultra={free_slots('ultra')}", flush=True)
+    print(
+        f"[server] ready: est_ms={est_ms} fps lite={stream_fps('lite')} ultra={stream_fps('ultra')} "
+        f"free_lite={free_slots('lite')} free_ultra={free_slots('ultra')}",
+        flush=True,
+    )
 
 
 def _touch():
@@ -217,6 +234,7 @@ async def health():
             "free_ultra": free_slots("ultra"),
             "load": round(used_load(), 3),
             "est_ms": {k: round(v, 1) for k, v in est_ms.items()},
+            "stream_fps": {m: stream_fps(m) for m in FPS},
             "warm_ms": {k: round(v, 1) for k, v in (engine.warm_ms.items() if ready else [])},
             "fps": {str(i): round(s["fps"], 1) for i, s in streams.items()},
             "frames": stats["frames"],
@@ -372,7 +390,8 @@ async def ws_endpoint(ws: WebSocket):
     _next_id += 1
     sid = _next_id
     entry["conn"], entry["ws"] = sid, ws
-    streams[sid] = {"mode": mode, "user": user, "fps": 0.0}
+    fps = stream_fps(mode)
+    streams[sid] = {"mode": mode, "user": user, "fps": 0.0, "target_fps": fps}
     if user:
         user_streams[user] = user_streams.get(user, 0) + 1
     stats["streams_total"] += 1
@@ -446,7 +465,7 @@ async def ws_endpoint(ws: WebSocket):
                     else:
                         state["latent"] = lat
                         await ws.send_text(json.dumps({
-                            "type": "ready", "mode": mode, "width": WIDTH[mode], "quality": QUALITY[mode], "fps": FPS[mode],
+                            "type": "ready", "mode": mode, "width": WIDTH[mode], "quality": QUALITY[mode], "fps": fps,
                         }))
                 continue
             data = msg.get("bytes")
