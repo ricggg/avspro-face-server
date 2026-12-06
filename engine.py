@@ -49,16 +49,44 @@ FFHQ_512 = np.array(
 )
 
 
-def _download(url: str, dest: str):
+def _download(url: str, dest: str, tries: int = 5):
+    """Download to dest. A connection that ends early is not a finished file: the size is checked against
+    Content-Length and the download retried, so a cut-off model never ends up on disk (it would crash every start)."""
     tmp = dest + ".part"
-    print(f"[engine] downloading {url}", flush=True)
-    with urllib.request.urlopen(url, timeout=120) as res, open(tmp, "wb") as f:
-        while True:
-            chunk = res.read(1 << 20)
-            if not chunk:
-                break
-            f.write(chunk)
-    os.replace(tmp, dest)
+    last: Exception | None = None
+    for attempt in range(1, tries + 1):
+        print(f"[engine] downloading {url} (try {attempt})", flush=True)
+        try:
+            with urllib.request.urlopen(url, timeout=120) as res, open(tmp, "wb") as f:
+                want = int(res.headers.get("Content-Length") or 0)
+                got = 0
+                while True:
+                    chunk = res.read(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    got += len(chunk)
+            if want and got != want:
+                raise IOError(f"incomplete download: {got} of {want} bytes")
+            os.replace(tmp, dest)
+            return
+        except Exception as exc:
+            last = exc
+            print(f"[engine] download failed: {exc!r}", flush=True)
+            time.sleep(min(30, 3 * attempt))
+    raise RuntimeError(f"could not download {url}: {last!r}")
+
+
+def _valid_model(path: str) -> bool:
+    """A model file that ONNX can parse (catches a cut-off file left by an older server version)."""
+    try:
+        import onnx
+
+        onnx.load(path, load_external_data=False)
+        return True
+    except Exception as exc:
+        print(f"[engine] {os.path.basename(path)} is damaged ({exc!r}); downloading it again", flush=True)
+        return False
 
 
 def ensure_models():
@@ -66,9 +94,13 @@ def ensure_models():
     for name, (url, zipdir) in MODELS.items():
         path = os.path.join(MODEL_DIR, name)
         if os.path.exists(path):
-            continue
+            if _valid_model(path):
+                continue
+            os.remove(path)
         if zipdir:
             zpath = os.path.join(MODEL_DIR, os.path.basename(url))
+            if os.path.exists(zpath) and not zipfile.is_zipfile(zpath):
+                os.remove(zpath)
             if not os.path.exists(zpath):
                 _download(url, zpath)
             with zipfile.ZipFile(zpath) as z:
@@ -96,7 +128,7 @@ def _session(path: str):
     so.log_severity_level = 3
     providers = [("CUDAExecutionProvider", {"cudnn_conv_algo_search": "DEFAULT"}), "CPUExecutionProvider"]
     sess = ort.InferenceSession(path, sess_options=so, providers=providers)
-    if "CUDAExecutionProvider" not in sess.get_providers():
+    if "CUDAExecutionProvider" not in sess.get_providers() and os.environ.get("FACE_ALLOW_CPU") != "1":
         raise RuntimeError(f"CUDA is not available to ONNX Runtime for {os.path.basename(path)}")
     return sess
 
